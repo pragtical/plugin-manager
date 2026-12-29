@@ -12,6 +12,7 @@ local originals, threads, responses, errors, commands, warnings
 local function mock_process(response)
   local stdout, stderr = response.stdout or "", response.stderr or ""
   return {
+    running = function() return false end,
     read_stdout = function(_, size)
       if #stdout == 0 then return nil end
       local chunk = stdout:sub(1, math.min(size, 31))
@@ -77,6 +78,38 @@ test.describe("plugin_manager processes", function()
     config.plugins.plugin_manager.restart_on_change = originals.restart
     command.perform = originals.perform
     manager.addons, manager.valid_addons = originals.addons, originals.valid_addons
+  end)
+
+  test.test("Windows startup retries only after ppm has rolled back", function(context)
+    local token = string.rep("a", 64)
+    local payload = { name = "ppm.exe", token = token }
+    local ctx = { interrupted = true, progress = function() end }
+    local batches, applying = { token }, false
+    local env = setmetatable({
+      PLATFORM = "Windows",
+      system = {
+        list_dir = function() return batches end,
+        get_file_info = function(path)
+          if path:match("/plan%.json$") or applying and path:match("/applying$") then return {} end
+        end
+      }
+    }, { __index = _G })
+    local root = common.dirname(common.dirname(common.normalize_path(context.file)))
+    local _, recover = assert(loadfile(root .. "/plugins/plugin_manager/apply_updates.lua", "t", env))()
+    local failure = { stdout = '{"code":"file_unavailable","error":"Cannot verify nodejs"}\n', code = 1 }
+    responses = { failure, failure }
+    local ok, reason = recover(nil, payload, ctx)
+    test.is_nil(ok)
+    test.ok(reason.retry)
+    test.contains(reason.message, "Cannot verify nodejs")
+    applying = true
+    ok, reason = recover(nil, payload, ctx)
+    test.is_nil(ok)
+    test.ok(reason.recovery_required)
+    test.not_ok(reason.retry)
+    batches = {}
+    test.ok(recover(nil, payload, ctx))
+    test.equal(#commands, 2)
   end)
 
   test.test("routes overlapping commands to their own progress callbacks", function()
@@ -489,6 +522,26 @@ test.describe("plugin_manager widget view", function()
     test.equal(context.refresh_calls, refreshes)
     test.equal(#view:get_sorted_plugins(), 2)
     test.equal(#view:get_checked_plugins(), 0)
+  end)
+
+  test.test("failed changes can be unchecked but active requests cannot", function(context)
+    local view, plugin = context.view, context.addons[7]
+    plugin.pending_action = "uninstall"
+    manager.pending = { state = "in_progress" }
+    view:rebuild()
+    view:set_checked(plugin, false)
+    test.equal(#context.operations, 0)
+    manager.pending.state = "failed"
+    view:update_controls()
+    for _, addon, row in view.list:each_item() do
+      if addon == plugin then
+        test.ok(row.checkbox.clickable)
+        row.checkbox:set_checked(false)
+      end
+    end
+    test.equal(context.operations[1].method, "undo_pending")
+    plugin.pending_action = nil
+    context.operation:resolve()
   end)
 
   test.test("filters orphaned, modified, and unknown local installations", function(context)

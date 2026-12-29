@@ -295,8 +295,8 @@ local function queue_changes(action, args, options)
   end
   if options.userdir and options.userdir ~= USERDIR then return promise:reject("Cannot queue changes for another profile") end
   local pending, err = transactions.get(startup_handler)
-  if err or (pending and pending.state ~= "ready") then
-    return promise:reject(err or (pending.last_failure and pending.last_failure.message) or "Update in progress or interrupted")
+  if err or (pending and pending.state == "in_progress") then
+    return promise:reject(err or "Update in progress or interrupted")
   end
   if action == "undo" and not pending then return promise:reject("No plugin changes are queued") end
   local path = config.plugins.plugin_manager.ppm_binary_path
@@ -314,21 +314,23 @@ local function queue_changes(action, args, options)
   run({ "queue", payload.token or "new", action, table.unpack(args) }, options):done(function(output)
     local result = decode_response(output)
     if not result or type(result.token) ~= "string" then return promise:reject("Invalid staged batch response") end
-    if result.empty then
-      if pending then
-        local current, read_error = transactions.get(startup_handler)
-        if not current or current.payload.token ~= result.token then
-          return promise:reject(read_error or "The pending batch has changed")
-        end
-        local ok, remove_error = transactions.remove(startup_handler)
-        if not ok then return promise:reject(remove_error) end
+    -- Earlier versions left failed requests visible but impossible to edit.
+    -- Rearm only after ppm has accepted the edit and checked its journal.
+    if pending and (result.empty or pending.state == "failed") then
+      local current, read_error = transactions.get(startup_handler)
+      if not current or current.payload.token ~= result.token or current.state ~= pending.state then
+        return promise:reject(read_error or "The pending batch has changed")
       end
+      local ok, remove_error = transactions.remove(startup_handler)
+      if not ok then return promise:reject(remove_error) end
+    end
+    if result.empty then
       run({ "discard-pending", result.token }, options)
-    elseif not pending then
+    elseif not pending or pending.state == "failed" then
       payload.token = result.token
       local ok, register_error = transactions.register(startup_handler, { title = "Apply plugin changes", payload = payload })
       if not ok then
-        run({ "discard-pending", payload.token }, options)
+        if not pending then run({ "discard-pending", payload.token }, options) end
         return promise:reject(register_error)
       end
     end

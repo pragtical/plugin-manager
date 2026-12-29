@@ -764,8 +764,15 @@ local folders = { plugins = true, colors = true, fonts = true, libraries = true 
 -- Include hidden files and directory membership: a later local addition must
 -- invalidate replacement of the whole addon just as a changed file would.
 local function digest(path, depth, check_locks)
-  local info = system.stat(path)
-  if not info then return false end
+  local info, err = system.stat(path)
+  if not info then
+    -- Only a missing addon root means "not installed". A child we just
+    -- enumerated must be readable or the whole snapshot is invalid.
+    if PLATFORM == "windows" and depth and depth > 0 then
+      error({ code = "file_unavailable", message = "Cannot verify " .. path .. ": " .. tostring(err) }, 0)
+    end
+    return false
+  end
   assert(not info.symlink and (depth or 0) < 64, "cannot stage linked or deeply nested target: " .. path)
   if check_locks and system.check_removable then system.check_removable(path) end
   if info.type == "file" then return system.hash(path, "file") end

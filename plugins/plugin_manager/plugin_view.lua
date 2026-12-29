@@ -644,6 +644,7 @@ function PluginView:rebuild()
 end
 
 function PluginView:focus_plugin(plugin)
+  if PLATFORM == "Windows" and plugin ~= self.selected_plugin then self.error_message = nil end
   self.selected_plugin, self.selected_plugin_idx = plugin, nil
   for i, entry in ipairs(self.sorted_plugins) do
     if entry == plugin then self.selected_plugin_idx = i; break end
@@ -655,7 +656,7 @@ function PluginView:set_checked(plugin, checked)
   if self.loading or self.confirming then return end
   if plugin.pending_action then
     local pending = self.plugin_manager.pending
-    if not checked and pending and pending.state == "ready" then self:operate("undo_pending", plugin) end
+    if not checked and pending and pending.state ~= "in_progress" then self:operate("undo_pending", plugin) end
     return
   end
   if not selectable(plugin) then return end
@@ -722,7 +723,7 @@ function PluginView:update_controls()
     if row then
       row.checkbox:set_checked(plugin.pending_action ~= nil or self.checked[plugin.id] == row_key(plugin))
       row.checkbox.clickable = not self.loading and not self.confirming and
-        (selectable(plugin) or (plugin.pending_action ~= nil and pending and pending.state == "ready"))
+        (selectable(plugin) or (plugin.pending_action ~= nil and pending and pending.state ~= "in_progress"))
     end
   end
   for action, button in pairs(self.batch_buttons) do

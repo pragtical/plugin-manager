@@ -1,3 +1,13 @@
+# 2.0.1
+
+* On Windows, failed plugin changes can be unchecked or edited again.
+  Selecting another plugin clears the previous error message.
+* If a file becomes unavailable while ppm verifies an update, ppm reports
+  the path instead of a Lua error. After a successful rollback, you can
+  edit the pending changes or restart Pragtical to retry.
+* Interrupted updates can resume on the next launch with a Pragtical
+  build that supports Windows startup transaction recovery.
+
 # 2.0.0
 
 * On Windows, Plugin Manager queues installs, upgrades, and removals for the

@@ -5,7 +5,7 @@ local json = require "core.json"
 local test = require "core.test"
 
 local function write(path, contents)
-  local directory = common.dirname(path)
+  local directory = common.dirname(common.normalize_path(path))
   if not system.get_file_info(directory) then test.ok(common.mkdirp(directory)) end
   local file = assert(io.open(path, "wb"))
   file:write(contents)
@@ -174,7 +174,7 @@ end
 
 test.describe("ppm integration", function()
   test.before_each(function(context)
-    local repo_root = common.dirname(common.dirname(context.file))
+    local repo_root = common.dirname(common.dirname(common.normalize_path(context.file)))
     context.cwd = repo_root
     context.binary = os.getenv("PPM_BINARY")
       or repo_root .. PATHSEP .. "build" .. PATHSEP

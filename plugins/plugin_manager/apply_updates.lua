@@ -1,5 +1,5 @@
 -- Loaded directly by core.transactions, before plugin initialization.
-return function(_, payload, ctx)
+local function apply(_, payload, ctx)
   local json = require "core.json"
 
   if type(payload) ~= "table"
@@ -9,6 +9,22 @@ return function(_, payload, ctx)
     or (payload.name ~= "ppm." .. ARCH .. ".exe" and payload.name ~= "ppm.exe")
   then
     return nil, { message = "Invalid Plugin Manager startup request" }
+  end
+
+  local updates = USERDIR .. "/ppm-updates"
+  local batch = updates .. "/" .. payload.token
+  -- ppm may have finished cleanup before the editor retired its claim.
+  if ctx.interrupted then
+    local batches, err = system.list_dir(updates)
+    if not batches then return nil, { message = tostring(err), recovery_required = true } end
+    local found = false
+    for _, token in ipairs(batches) do
+      if token == payload.token then found = true; break end
+    end
+    if not found then
+      ctx:progress("No pending plugin changes remain")
+      return true
+    end
   end
 
   local root = payload.bundled and DATADIR or USERDIR
@@ -24,9 +40,15 @@ return function(_, payload, ctx)
   if payload.ssl_certs then argv[#argv + 1] = "--ssl-certs=" .. payload.ssl_certs end
   if payload.force then argv[#argv + 1] = "--force" end
 
-  ctx:progress("Processing queued plugin changes")
+  ctx:progress(ctx.interrupted and "Recovering interrupted plugin changes" or "Processing queued plugin changes")
   local proc, err = process.start(argv, { stderr = process.REDIRECT_STDOUT })
-  if not proc then return nil, { message = tostring(err) } end
+  if not proc then
+    if PLATFORM ~= "Windows" then return nil, { message = tostring(err) } end
+    return nil, {
+      message = tostring(err), retry = true,
+      recovery_required = system.get_file_info(batch .. "/applying") ~= nil
+    }
+  end
 
   -- ppm writes one JSON message per line; a read may stop halfway through one.
   local buffer, message, code = "", nil, nil
@@ -60,12 +82,13 @@ return function(_, payload, ctx)
 
   if proc:returncode() == 0 then return true end
 
-  -- A remaining "applying" marker means it is unsafe to retry automatically.
-  local recovery = system.get_file_info(
-    USERDIR .. "/ppm-updates/" .. payload.token .. "/applying"
-  ) ~= nil
+  message = message or (buffer ~= "" and buffer) or "ppm could not apply the staged changes"
+  -- Never load plugins or allow edits while rollback is incomplete.
+  if system.get_file_info(batch .. "/applying") then
+    return nil, { message = message, recovery_required = true }
+  end
 
-  if code == "prepare_failed" and not recovery then
+  if code == "prepare_failed" then
     return nil, {
       retry = true,
       message = message ..
@@ -73,7 +96,7 @@ return function(_, payload, ctx)
     }
   end
 
-  if code == "file_in_use" and not recovery then
+  if code == "file_in_use" then
     return nil, {
       retry = true,
       message = message ..
@@ -83,10 +106,17 @@ return function(_, payload, ctx)
     }
   end
 
-  return nil, {
-    message = message
-      or (buffer ~= "" and buffer)
-      or "ppm could not apply the staged changes",
-    recovery_required = recovery
-  }
+  -- A failed check or a completed rollback leaves the batch safe to edit.
+  if PLATFORM == "Windows" and (system.get_file_info(batch .. "/plan.json")
+    or system.get_file_info(batch .. "/committed")) then
+    return nil, {
+      retry = true,
+      message = message .. "\nEdit or cancel pending changes in Plugin Manager, or reopen Pragtical to retry."
+    }
+  end
+  return nil, { message = message }
 end
+
+-- apply-pending restores interrupted moves before replaying the saved plan.
+if PLATFORM == "Windows" then return apply, apply end
+return apply
