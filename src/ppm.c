@@ -18,6 +18,9 @@
   #include <sys/ioctl.h>
   #include <libgen.h>
   #include <termios.h>
+  #ifdef __APPLE__
+    #include <mach-o/dyld.h>
+  #endif
 
   #define MAX_PATH PATH_MAX
 #endif

@@ -150,13 +150,7 @@ jobs:
           name: ${{ env.BIN }}
 
   build-macos:
-    strategy:
-      matrix:
-        config:
-          - { arch: x86_64, runner: macos-15-intel }
-          - { arch: aarch64, runner: macos-15 }
-
-    runs-on: ${{ matrix.config.runner }}
+    runs-on: macos-15
     env: { CC: clang }
 
     steps:
@@ -165,37 +159,50 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set Environment Variables
-        run: |
-          echo VERSION=`git describe --tags --abbrev=0  --match "v*" | tail -c +2` >> $GITHUB_ENV
-          echo FULL_VERSION=`git describe --tags --match "v*" | tail -c +2` >> $GITHUB_ENV
-          echo REV=$((`git describe --tags  --match "v*" | sed 's/.*-\([0-9]*\)-.*/\1/' | sed s/^v.*//` + 1)) >> $GITHUB_ENV
-          echo TARGET_ARCH=${{ matrix.config.arch }}-darwin >> $GITHUB_ENV
-          echo BIN_BASE=ppm.${{ matrix.config.arch }}-darwin >> $GITHUB_ENV
-          echo BIN=ppm.${{ matrix.config.arch }}-darwin >> $GITHUB_ENV
-
       - name: Setup Meson
         run: |
-          brew install meson ninja pkg-config
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/python" -m pip install --only-binary=:all: meson ninja
+          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
 
-      - name: Build
+      - name: Build and verify Apple Silicon and Intel binaries
         run: |
-          meson setup build-ci \
-            --buildtype=release \
-            --wrap-mode=forcefallback \
-            --prefix="$PWD/build-ci/install" \
-            -Dstrip=true \
-            -Dstatic=true \
-            -Drelease_version="$VERSION" \
-            -Dfull_version="$FULL_VERSION" \
-            -Dtarget_arch="$TARGET_ARCH" \
-            -Dbinary_name="$BIN_BASE" \
-            -Dc_args="-ffunction-sections -fdata-sections"
-          meson compile -C build-ci
-          meson install -C build-ci --no-rebuild
+          version=$(git describe --tags --abbrev=0 --match "v*")
+          full_version=$(git describe --tags --match "v*")
+          for arch in aarch64 x86_64; do
+            build="build-$arch"
+            bin="ppm.$arch-darwin"
+            cross_args=()
+            expected=arm64
+            if [[ "$arch" == x86_64 ]]; then
+              cross_args=(--cross-file=cross/x86_64-darwin.ini)
+              expected=x86_64
+            fi
 
-      - name: Upload Artifacts
+            meson setup "$build" "${cross_args[@]}" \
+              --buildtype=release \
+              --wrap-mode=forcefallback \
+              --prefix="$PWD/$build/install" \
+              -Dstrip=true \
+              -Dstatic=true \
+              -Drelease_version="${version#v}" \
+              -Dfull_version="${full_version#v}" \
+              -Dtarget_arch="$arch-darwin" \
+              -Dbinary_name="$bin" \
+              -Dc_args="-ffunction-sections -fdata-sections"
+            meson compile -C "$build"
+            meson install -C "$build" --no-rebuild
+            lipo "$build/install/bin/$bin" -verify_arch "$expected"
+          done
+
+      - name: Upload Apple Silicon binary
         uses: actions/upload-artifact@v7
         with:
-          path: build-ci/install/bin/${{ env.BIN }}
-          name: ${{ env.BIN }}
+          path: build-aarch64/install/bin/ppm.aarch64-darwin
+          name: ppm.aarch64-darwin
+
+      - name: Upload Intel binary
+        uses: actions/upload-artifact@v7
+        with:
+          path: build-x86_64/install/bin/ppm.x86_64-darwin
+          name: ppm.x86_64-darwin
